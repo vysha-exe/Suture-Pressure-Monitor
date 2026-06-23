@@ -1,0 +1,803 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Suture Pressure Monitor</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-annotation@3.0.1/dist/chartjs-plugin-annotation.min.js"></script>
+  <style>
+    :root {
+      --bg: #0f1419;
+      --panel: #1a2332;
+      --border: #2d3a4f;
+      --text: #e8edf4;
+      --muted: #8b9cb3;
+      --low: #3b82f6;
+      --good: #22c55e;
+      --high: #ef4444;
+      --accent: #6366f1;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: "Segoe UI", system-ui, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+      padding: 1.25rem;
+    }
+
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 1rem;
+      margin-bottom: 1.25rem;
+    }
+
+    h1 {
+      font-size: 1.5rem;
+      font-weight: 600;
+      letter-spacing: -0.02em;
+    }
+
+    .subtitle {
+      color: var(--muted);
+      font-size: 0.9rem;
+      margin-top: 0.25rem;
+    }
+
+    .toolbar {
+      display: flex;
+      gap: 0.75rem;
+      align-items: center;
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4rem;
+      padding: 0.35rem 0.75rem;
+      border-radius: 999px;
+      font-size: 0.8rem;
+      background: var(--panel);
+      border: 1px solid var(--border);
+    }
+
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--muted);
+    }
+
+    .dot.live { background: var(--good); box-shadow: 0 0 8px var(--good); }
+    .dot.error { background: var(--high); }
+
+    button {
+      background: var(--accent);
+      color: white;
+      border: none;
+      border-radius: 8px;
+      padding: 0.5rem 1rem;
+      font-size: 0.85rem;
+      cursor: pointer;
+    }
+
+    button:hover { filter: brightness(1.1); }
+
+    button.secondary {
+      background: transparent;
+      border: 1px solid var(--border);
+      color: var(--text);
+    }
+
+    button.secondary.active {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: white;
+    }
+
+    .grid {
+      display: grid;
+      grid-template-columns: 280px 1fr;
+      gap: 1rem;
+    }
+
+    @media (max-width: 900px) {
+      .grid { grid-template-columns: 1fr; }
+    }
+
+    .panel {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 1.25rem;
+    }
+
+    .status-panel {
+      display: flex;
+      flex-direction: column;
+      gap: 1rem;
+    }
+
+    .status-card {
+      border-radius: 12px;
+      padding: 1.5rem 1rem;
+      text-align: center;
+      transition: background 0.3s, border-color 0.3s;
+      border: 2px solid transparent;
+    }
+
+    .status-card.low { background: rgba(59, 130, 246, 0.15); border-color: var(--low); }
+    .status-card.good { background: rgba(34, 197, 94, 0.15); border-color: var(--good); }
+    .status-card.high { background: rgba(239, 68, 68, 0.15); border-color: var(--high); }
+
+    .status-label {
+      font-size: 0.85rem;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--muted);
+      margin-bottom: 0.5rem;
+    }
+
+    .status-message {
+      font-size: 1.75rem;
+      font-weight: 700;
+    }
+
+    .status-card.low .status-message { color: var(--low); }
+    .status-card.good .status-message { color: var(--good); }
+    .status-card.high .status-message { color: var(--high); }
+
+    .pressure-value {
+      font-size: 3rem;
+      font-weight: 700;
+      line-height: 1;
+      margin-top: 0.75rem;
+    }
+
+    .pressure-unit {
+      font-size: 0.9rem;
+      color: var(--muted);
+      margin-top: 0.25rem;
+    }
+
+    .thresholds {
+      font-size: 0.85rem;
+      color: var(--muted);
+      line-height: 1.6;
+    }
+
+    .stats-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 0.75rem;
+    }
+
+    .stat {
+      background: rgba(0, 0, 0, 0.2);
+      border-radius: 8px;
+      padding: 0.75rem;
+    }
+
+    .stat-label {
+      font-size: 0.7rem;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted);
+    }
+
+    .stat-value {
+      font-size: 1.25rem;
+      font-weight: 600;
+      margin-top: 0.2rem;
+    }
+
+    .zone-bars {
+      display: flex;
+      height: 8px;
+      border-radius: 4px;
+      overflow: hidden;
+      margin-top: 0.5rem;
+    }
+
+    .zone-bars span { height: 100%; transition: width 0.3s; }
+    .zone-bars .low-bar { background: var(--low); }
+    .zone-bars .good-bar { background: var(--good); }
+    .zone-bars .high-bar { background: var(--high); }
+
+    .chart-panel h2 {
+      font-size: 1rem;
+      font-weight: 600;
+    }
+
+    .chart-header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      margin-bottom: 0.75rem;
+    }
+
+    .chart-controls {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 1rem;
+      margin-bottom: 0.75rem;
+      padding: 0.85rem;
+      background: rgba(0, 0, 0, 0.2);
+      border-radius: 10px;
+      border: 1px solid var(--border);
+    }
+
+    .control-group {
+      display: flex;
+      flex-direction: column;
+      gap: 0.35rem;
+      min-width: 140px;
+    }
+
+    .control-label {
+      font-size: 0.7rem;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted);
+    }
+
+    .control-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.35rem;
+      align-items: center;
+    }
+
+    .control-row button {
+      padding: 0.35rem 0.65rem;
+      font-size: 0.78rem;
+    }
+
+    .control-row input[type="range"] {
+      width: 110px;
+      accent-color: var(--accent);
+    }
+
+    .control-row input[type="number"] {
+      width: 64px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 6px;
+      padding: 0.3rem 0.45rem;
+      font-size: 0.8rem;
+    }
+
+    .control-value {
+      font-size: 0.78rem;
+      color: var(--muted);
+      min-width: 3rem;
+    }
+
+    .chart-wrap {
+      position: relative;
+      height: 420px;
+      transition: height 0.2s ease;
+    }
+
+    .legend {
+      display: flex;
+      gap: 1.25rem;
+      margin-top: 0.75rem;
+      font-size: 0.8rem;
+      color: var(--muted);
+      flex-wrap: wrap;
+    }
+
+    .legend-item {
+      display: flex;
+      align-items: center;
+      gap: 0.4rem;
+    }
+
+    .legend-swatch {
+      width: 14px;
+      height: 3px;
+      border-radius: 2px;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>Suture Pressure Monitor</h1>
+      <p class="subtitle">Live force feedback for needle holder / forceps</p>
+    </div>
+    <div class="toolbar">
+      <span class="badge" id="connBadge">
+        <span class="dot" id="connDot"></span>
+        <span id="connText">Connecting…</span>
+      </span>
+      <button id="resetBtn" type="button">Reset session</button>
+    </div>
+  </header>
+
+  <div class="grid">
+    <aside class="panel status-panel">
+      <div class="status-card good" id="statusCard">
+        <div class="status-label">Pull force</div>
+        <div class="status-message" id="statusMessage">Waiting…</div>
+        <div class="pressure-value" id="pressureValue">—</div>
+        <div class="pressure-unit">pressure units</div>
+      </div>
+
+      <div class="thresholds">
+        Target range: <strong id="threshLow">100</strong> – <strong id="threshHigh">200</strong><br />
+        Below <span id="threshLow2">100</span>: too little force<br />
+        Above <span id="threshHigh2">200</span>: too much force
+      </div>
+
+      <div>
+        <div class="stat-label">Time in each zone</div>
+        <div class="zone-bars">
+          <span class="low-bar" id="barLow" style="width: 33%"></span>
+          <span class="good-bar" id="barGood" style="width: 34%"></span>
+          <span class="high-bar" id="barHigh" style="width: 33%"></span>
+        </div>
+        <div class="legend" style="margin-top: 0.5rem;">
+          <span class="legend-item"><span class="legend-swatch" style="background: var(--low)"></span> Too low <span id="pctLow">0%</span></span>
+          <span class="legend-item"><span class="legend-swatch" style="background: var(--good)"></span> Good <span id="pctGood">0%</span></span>
+          <span class="legend-item"><span class="legend-swatch" style="background: var(--high)"></span> Too high <span id="pctHigh">0%</span></span>
+        </div>
+      </div>
+
+      <div class="stats-grid">
+        <div class="stat">
+          <div class="stat-label">Session avg</div>
+          <div class="stat-value" id="statAvg">—</div>
+        </div>
+        <div class="stat">
+          <div class="stat-label">Min / Max</div>
+          <div class="stat-value" id="statMinMax">— / —</div>
+        </div>
+        <div class="stat">
+          <div class="stat-label">Readings</div>
+          <div class="stat-value" id="statCount">0</div>
+        </div>
+        <div class="stat">
+          <div class="stat-label">Session time</div>
+          <div class="stat-value" id="statTime">0:00</div>
+        </div>
+      </div>
+    </aside>
+
+    <main class="panel chart-panel">
+      <div class="chart-header">
+        <h2>Pressure over time</h2>
+      </div>
+
+      <div class="chart-controls">
+        <div class="control-group">
+          <span class="control-label">Graph size</span>
+          <div class="control-row" id="sizeControls">
+            <button type="button" class="secondary" data-size="280">Small</button>
+            <button type="button" class="secondary active" data-size="420">Medium</button>
+            <button type="button" class="secondary" data-size="560">Large</button>
+            <button type="button" class="secondary" data-size="720">XL</button>
+          </div>
+        </div>
+
+        <div class="control-group">
+          <span class="control-label">Time window</span>
+          <div class="control-row">
+            <input type="range" id="timeWindow" min="5" max="120" step="5" value="15" />
+            <span class="control-value" id="timeWindowLabel">15s</span>
+          </div>
+        </div>
+
+        <div class="control-group">
+          <span class="control-label">Pressure zoom (Y-axis)</span>
+          <div class="control-row" id="yModeControls">
+            <button type="button" class="secondary" data-ymode="auto">Auto</button>
+            <button type="button" class="secondary active" data-ymode="focus">Focus</button>
+            <button type="button" class="secondary" data-ymode="full">Full</button>
+            <button type="button" class="secondary" data-ymode="custom">Custom</button>
+          </div>
+          <div class="control-row" id="customYRow" hidden>
+            <input type="number" id="yMin" min="0" max="500" value="60" />
+            <span class="control-value">to</span>
+            <input type="number" id="yMax" min="0" max="500" value="240" />
+          </div>
+        </div>
+      </div>
+
+      <div class="chart-wrap" id="chartWrap">
+        <canvas id="pressureChart"></canvas>
+      </div>
+      <div class="legend">
+        <span class="legend-item"><span class="legend-swatch" style="background: #818cf8"></span> Live pressure</span>
+        <span class="legend-item"><span class="legend-swatch" style="background: var(--low); opacity: 0.7"></span> Low threshold (100)</span>
+        <span class="legend-item"><span class="legend-swatch" style="background: var(--high); opacity: 0.7"></span> High threshold (200)</span>
+      </div>
+    </main>
+  </div>
+
+  <script>
+    let timeOrigin = null;
+    let chart;
+    let ws;
+    let reconnectTimer;
+    let thresholdLow = 100;
+    let thresholdHigh = 200;
+
+    const view = {
+      chartHeight: 420,
+      timeWindow: 15,
+      yMode: "focus",
+      yMin: 60,
+      yMax: 240,
+    };
+
+    const STORAGE_KEY = "suture-chart-view";
+
+    const els = {
+      chartWrap: document.getElementById("chartWrap"),
+      statusCard: document.getElementById("statusCard"),
+      statusMessage: document.getElementById("statusMessage"),
+      pressureValue: document.getElementById("pressureValue"),
+      connDot: document.getElementById("connDot"),
+      connText: document.getElementById("connText"),
+      statAvg: document.getElementById("statAvg"),
+      statMinMax: document.getElementById("statMinMax"),
+      statCount: document.getElementById("statCount"),
+      statTime: document.getElementById("statTime"),
+      pctLow: document.getElementById("pctLow"),
+      pctGood: document.getElementById("pctGood"),
+      pctHigh: document.getElementById("pctHigh"),
+      barLow: document.getElementById("barLow"),
+      barGood: document.getElementById("barGood"),
+      barHigh: document.getElementById("barHigh"),
+      threshLow: document.getElementById("threshLow"),
+      threshHigh: document.getElementById("threshHigh"),
+      threshLow2: document.getElementById("threshLow2"),
+      threshHigh2: document.getElementById("threshHigh2"),
+      timeWindow: document.getElementById("timeWindow"),
+      timeWindowLabel: document.getElementById("timeWindowLabel"),
+      customYRow: document.getElementById("customYRow"),
+      yMin: document.getElementById("yMin"),
+      yMax: document.getElementById("yMax"),
+    };
+
+    function saveViewPrefs() {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(view));
+    }
+
+    function loadViewPrefs() {
+      try {
+        const saved = JSON.parse(localStorage.getItem(STORAGE_KEY));
+        if (saved) Object.assign(view, saved);
+      } catch (_) {}
+    }
+
+    function syncControlUi() {
+      els.timeWindow.value = view.timeWindow;
+      els.timeWindowLabel.textContent = `${view.timeWindow}s`;
+      els.chartWrap.style.height = `${view.chartHeight}px`;
+      els.yMin.value = view.yMin;
+      els.yMax.value = view.yMax;
+      els.customYRow.hidden = view.yMode !== "custom";
+
+      document.querySelectorAll("#sizeControls button").forEach((btn) => {
+        btn.classList.toggle("active", Number(btn.dataset.size) === view.chartHeight);
+      });
+      document.querySelectorAll("#yModeControls button").forEach((btn) => {
+        btn.classList.toggle("active", btn.dataset.ymode === view.yMode);
+      });
+    }
+
+    function formatTime(seconds) {
+      const m = Math.floor(seconds / 60);
+      const s = seconds % 60;
+      return `${m}:${String(s).padStart(2, "0")}`;
+    }
+
+    function setStatus(zone, label, pressure) {
+      els.statusCard.className = `status-card ${zone}`;
+      els.statusMessage.textContent = label;
+      els.pressureValue.textContent = pressure ?? "—";
+    }
+
+    function setConnection(connected, port, error) {
+      els.connDot.className = connected ? "dot live" : "dot error";
+      if (connected) {
+        els.connText.textContent = port ? `Arduino on ${port}` : "Arduino connected";
+      } else {
+        els.connText.textContent = error ? `Disconnected — ${error}` : "Waiting for Arduino…";
+      }
+    }
+
+    function updateStats(stats) {
+      if (!stats) return;
+      els.statAvg.textContent = stats.count ? stats.avg : "—";
+      els.statMinMax.textContent = stats.count ? `${stats.min} / ${stats.max}` : "— / —";
+      els.statCount.textContent = stats.count;
+      els.statTime.textContent = formatTime(stats.session_seconds);
+
+      els.pctLow.textContent = `${stats.pct_low}%`;
+      els.pctGood.textContent = `${stats.pct_good}%`;
+      els.pctHigh.textContent = `${stats.pct_high}%`;
+
+      els.barLow.style.width = `${stats.pct_low}%`;
+      els.barGood.style.width = `${stats.pct_good}%`;
+      els.barHigh.style.width = `${stats.pct_high}%`;
+    }
+
+    function initChart(tLow, tHigh) {
+      thresholdLow = tLow;
+      thresholdHigh = tHigh;
+      const ctx = document.getElementById("pressureChart").getContext("2d");
+      chart = new Chart(ctx, {
+        type: "line",
+        data: {
+          labels: [],
+          datasets: [{
+            label: "Pressure",
+            data: [],
+            borderColor: "#818cf8",
+            backgroundColor: "rgba(129, 140, 248, 0.12)",
+            fill: true,
+            tension: 0.15,
+            pointRadius: 0,
+            pointHoverRadius: 4,
+            borderWidth: 2,
+          }],
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          animation: false,
+          interaction: { mode: "index", intersect: false },
+          scales: {
+            x: {
+              type: "linear",
+              title: { display: true, text: "Elapsed (s)", color: "#8b9cb3" },
+              ticks: { color: "#8b9cb3", maxTicksLimit: 8 },
+              grid: { color: "rgba(45, 58, 79, 0.6)" },
+            },
+            y: {
+              min: 60,
+              max: 240,
+              title: { display: true, text: "Pressure", color: "#8b9cb3" },
+              ticks: { color: "#8b9cb3" },
+              grid: { color: "rgba(45, 58, 79, 0.6)" },
+            },
+          },
+          plugins: {
+            legend: { display: false },
+            annotation: {
+              annotations: {
+                lowLine: {
+                  type: "line",
+                  yMin: tLow,
+                  yMax: tLow,
+                  borderColor: "rgba(59, 130, 246, 0.7)",
+                  borderWidth: 2,
+                  borderDash: [6, 4],
+                  label: {
+                    display: true,
+                    content: `Low (${tLow})`,
+                    position: "start",
+                    backgroundColor: "rgba(59, 130, 246, 0.8)",
+                    color: "#fff",
+                  },
+                },
+                highLine: {
+                  type: "line",
+                  yMin: tHigh,
+                  yMax: tHigh,
+                  borderColor: "rgba(239, 68, 68, 0.7)",
+                  borderWidth: 2,
+                  borderDash: [6, 4],
+                  label: {
+                    display: true,
+                    content: `High (${tHigh})`,
+                    position: "start",
+                    backgroundColor: "rgba(239, 68, 68, 0.8)",
+                    color: "#fff",
+                  },
+                },
+                goodBand: {
+                  type: "box",
+                  yMin: tLow,
+                  yMax: tHigh,
+                  backgroundColor: "rgba(34, 197, 94, 0.06)",
+                  borderWidth: 0,
+                },
+              },
+            },
+          },
+        },
+      });
+      syncControlUi();
+      applyChartView(false);
+    }
+
+    function visiblePoints() {
+      const labels = chart.data.labels;
+      const data = chart.data.datasets[0].data;
+      if (!labels.length) return [];
+
+      const latest = labels[labels.length - 1];
+      const minX = Math.max(0, latest - view.timeWindow);
+      const points = [];
+      for (let i = 0; i < labels.length; i++) {
+        if (labels[i] >= minX) points.push(data[i]);
+      }
+      return points;
+    }
+
+    function applyChartView(redraw = true) {
+      if (!chart) return;
+
+      els.chartWrap.style.height = `${view.chartHeight}px`;
+
+      const labels = chart.data.labels;
+      if (labels.length) {
+        const latest = labels[labels.length - 1];
+        chart.options.scales.x.min = Math.max(0, latest - view.timeWindow);
+        chart.options.scales.x.max = latest + 0.3;
+      }
+
+      if (view.yMode === "full") {
+        chart.options.scales.y.min = 0;
+        chart.options.scales.y.max = 350;
+      } else if (view.yMode === "focus") {
+        chart.options.scales.y.min = Math.max(0, thresholdLow - 40);
+        chart.options.scales.y.max = thresholdHigh + 40;
+      } else if (view.yMode === "custom") {
+        const min = Number(els.yMin.value);
+        const max = Number(els.yMax.value);
+        view.yMin = min;
+        view.yMax = Math.max(min + 10, max);
+        chart.options.scales.y.min = view.yMin;
+        chart.options.scales.y.max = view.yMax;
+      } else {
+        const visible = visiblePoints();
+        if (visible.length) {
+          const minVal = Math.min(...visible);
+          const maxVal = Math.max(...visible);
+          const pad = Math.max(10, Math.round((maxVal - minVal) * 0.15));
+          chart.options.scales.y.min = Math.max(0, minVal - pad);
+          chart.options.scales.y.max = maxVal + pad;
+        }
+      }
+
+      if (redraw) {
+        chart.resize();
+        chart.update("none");
+      }
+    }
+
+    function trimOldPoints() {
+      if (!chart || !chart.data.labels.length) return;
+      const latest = chart.data.labels[chart.data.labels.length - 1];
+      const cutoff = latest - view.timeWindow - 5;
+      while (chart.data.labels.length && chart.data.labels[0] < cutoff) {
+        chart.data.labels.shift();
+        chart.data.datasets[0].data.shift();
+      }
+    }
+
+    function addPoint(timestamp, pressure) {
+      if (timeOrigin === null) timeOrigin = timestamp;
+      const elapsed = Math.max(0, timestamp - timeOrigin);
+      chart.data.labels.push(elapsed);
+      chart.data.datasets[0].data.push(pressure);
+      trimOldPoints();
+      applyChartView(true);
+    }
+
+    function loadHistory(history) {
+      history.forEach((point) => addPoint(point.timestamp, point.pressure));
+    }
+
+    function handleMessage(msg) {
+      if (msg.type === "init") {
+        els.threshLow.textContent = msg.threshold_low;
+        els.threshHigh.textContent = msg.threshold_high;
+        els.threshLow2.textContent = msg.threshold_low;
+        els.threshHigh2.textContent = msg.threshold_high;
+        initChart(msg.threshold_low, msg.threshold_high);
+        loadHistory(msg.history || []);
+        updateStats(msg.stats);
+        setConnection(msg.connected, msg.port, msg.error);
+        if (msg.latest_pressure != null) {
+          setStatus(msg.zone, msg.label, msg.latest_pressure);
+        }
+      } else if (msg.type === "reading") {
+        addPoint(msg.timestamp, msg.pressure);
+        const stable = msg.stable_pressure ?? msg.pressure;
+        setStatus(msg.zone, msg.label, stable);
+        updateStats(msg.stats);
+      } else if (msg.type === "connection") {
+        setConnection(msg.connected, msg.port, msg.error);
+      } else if (msg.type === "reset_ack") {
+        timeOrigin = null;
+        chart.data.labels = [];
+        chart.data.datasets[0].data = [];
+        applyChartView(true);
+        setStatus("good", "Session reset", "—");
+        updateStats({ count: 0, avg: 0, min: 0, max: 0, pct_low: 0, pct_good: 0, pct_high: 0, session_seconds: 0 });
+      }
+    }
+
+    function setupControls() {
+      loadViewPrefs();
+      syncControlUi();
+
+      document.querySelectorAll("#sizeControls button").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          view.chartHeight = Number(btn.dataset.size);
+          saveViewPrefs();
+          syncControlUi();
+          applyChartView(true);
+        });
+      });
+
+      els.timeWindow.addEventListener("input", () => {
+        view.timeWindow = Number(els.timeWindow.value);
+        els.timeWindowLabel.textContent = `${view.timeWindow}s`;
+        saveViewPrefs();
+        applyChartView(true);
+      });
+
+      document.querySelectorAll("#yModeControls button").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          view.yMode = btn.dataset.ymode;
+          saveViewPrefs();
+          syncControlUi();
+          applyChartView(true);
+        });
+      });
+
+      const applyCustomY = () => {
+        if (view.yMode !== "custom") return;
+        saveViewPrefs();
+        applyChartView(true);
+      };
+      els.yMin.addEventListener("change", applyCustomY);
+      els.yMax.addEventListener("change", applyCustomY);
+    }
+
+    function connect() {
+      const protocol = location.protocol === "https:" ? "wss" : "ws";
+      ws = new WebSocket(`${protocol}://${location.host}/ws`);
+
+      ws.onopen = () => {
+        clearTimeout(reconnectTimer);
+      };
+
+      ws.onmessage = (event) => {
+        handleMessage(JSON.parse(event.data));
+      };
+
+      ws.onclose = () => {
+        setConnection(false, null, "WebSocket closed");
+        reconnectTimer = setTimeout(connect, 2000);
+      };
+    }
+
+    document.getElementById("resetBtn").addEventListener("click", () => {
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send("reset");
+      }
+    });
+
+    setupControls();
+    connect();
+  </script>
+</body>
+</html>
