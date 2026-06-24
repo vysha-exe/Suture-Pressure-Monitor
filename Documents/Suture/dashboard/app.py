@@ -12,13 +12,14 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import json
+import csv
 import re
 import threading
 import time
 from collections import deque
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 
 import serial
@@ -27,16 +28,28 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-THRESHOLD_LOW = 100
-THRESHOLD_HIGH = 200
+from body_parts import (
+    BASELINE_DURATION_S,
+    DEFAULT_BODY_PART_ID,
+    PRESSURE_MAX,
+    all_body_parts_payload,
+    baseline_max_for_thresholds,
+    body_part_payload,
+    classify_pressure,
+    get_body_part,
+    pressure_to_newtons,
+    thresholds_for_body_part,
+)
+
 MAX_HISTORY = 900
 
 LINE_PATTERN = re.compile(
-    r"Pressure:\s*(\d+)\s*\|\s*(?:Stable:\s*(\d+)\s*\|\s*)?Status:\s*(.+)",
+    r"Pressure:\s*(\d+)\s*\|\s*Stable:\s*(\d+)\s*\|\s*Status:\s*(.+)",
     re.IGNORECASE,
 )
 
 STATIC_DIR = Path(__file__).parent / "static"
+DATA_DIR = Path(__file__).parent / "data" / "sutures"
 
 
 @dataclass
@@ -77,16 +90,24 @@ class SessionStats:
         }
 
 
-def classify_pressure(pressure: int) -> str:
-    if pressure < THRESHOLD_LOW:
-        return "low"
-    if pressure <= THRESHOLD_HIGH:
-        return "good"
-    return "high"
-
-
 def status_label(zone: str) -> str:
     return {"low": "Too Low", "good": "Good", "high": "Too High"}[zone]
+
+
+def in_baseline_phase(elapsed_s: float) -> bool:
+    return elapsed_s < BASELINE_DURATION_S
+
+
+@dataclass
+class SutureSession:
+    session_id: str
+    start_time: float
+    points: list[dict] = field(default_factory=list)
+    stats: SessionStats = field(default_factory=SessionStats)
+    baseline_violations: int = 0
+
+    def elapsed(self, ts: float) -> float:
+        return max(0.0, ts - self.start_time)
 
 
 class SerialBridge:
@@ -102,9 +123,116 @@ class SerialBridge:
         self._lock = threading.Lock()
         self._loop: asyncio.AbstractEventLoop | None = None
         self._stop = threading.Event()
+        self.suture: SutureSession | None = None
+        self.body_part_id = DEFAULT_BODY_PART_ID
+        part = get_body_part(DEFAULT_BODY_PART_ID)
+        self.threshold_low, self.threshold_high = thresholds_for_body_part(part)
+        self.baseline_max_pressure = baseline_max_for_thresholds(
+            self.threshold_low, self.threshold_high
+        )
+
+    def set_body_part(self, part_id: str) -> dict:
+        part = get_body_part(part_id)
+        with self._lock:
+            self.body_part_id = part_id
+            self.threshold_low, self.threshold_high = thresholds_for_body_part(part)
+            self.baseline_max_pressure = baseline_max_for_thresholds(
+                self.threshold_low, self.threshold_high
+            )
+        payload = body_part_payload(part)
+        self._broadcast({"type": "body_part_changed", **payload})
+        return payload
+
+    def current_body_part_info(self) -> dict:
+        return body_part_payload(get_body_part(self.body_part_id))
 
     def attach_loop(self, loop: asyncio.AbstractEventLoop) -> None:
         self._loop = loop
+
+    def start_suture(self) -> dict:
+        with self._lock:
+            session_id = datetime.now().strftime("suture_%Y%m%d_%H%M%S")
+            self.suture = SutureSession(session_id=session_id, start_time=time.time())
+        return {
+            "session_id": session_id,
+            "started_at": self.suture.start_time,
+            "baseline_duration_s": BASELINE_DURATION_S,
+            "baseline_max_pressure": self.baseline_max_pressure,
+        }
+
+    def end_suture(self) -> dict:
+        with self._lock:
+            if not self.suture:
+                return {"error": "No active suture session"}
+            session = self.suture
+            self.suture = None
+
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        csv_path = DATA_DIR / f"{session.session_id}.csv"
+        self._write_suture_csv(csv_path, session)
+
+        stats = session.stats.snapshot()
+        return {
+            "session_id": session.session_id,
+            "filename": csv_path.name,
+            "download_url": f"/api/suture/download/{csv_path.name}",
+            "point_count": len(session.points),
+            "duration_seconds": round(time.time() - session.start_time),
+            "baseline_violations": session.baseline_violations,
+            "stats": stats,
+        }
+
+    def _write_suture_csv(self, path: Path, session: SutureSession) -> None:
+        stats = session.stats.snapshot()
+        with path.open("w", newline="", encoding="utf-8") as f:
+            writer = csv.writer(f)
+            writer.writerow(["Suture session datasheet"])
+            writer.writerow(["Session ID", session.session_id])
+            part_info = self.current_body_part_info()
+            writer.writerow(["Body part", part_info["name"]])
+            writer.writerow(["Target force (N)", f"{part_info['n_min']}–{part_info['n_max']}"])
+            writer.writerow(
+                ["Started", datetime.fromtimestamp(session.start_time).isoformat()]
+            )
+            writer.writerow(["Readings", stats["count"]])
+            writer.writerow(["Duration (s)", stats["session_seconds"]])
+            writer.writerow(["Average pressure", stats["avg"]])
+            writer.writerow(["Min pressure", stats["min"]])
+            writer.writerow(["Max pressure", stats["max"]])
+            writer.writerow(["% too low", stats["pct_low"]])
+            writer.writerow(["% good", stats["pct_good"]])
+            writer.writerow(["% too high", stats["pct_high"]])
+            writer.writerow(["Baseline duration (s)", BASELINE_DURATION_S])
+            writer.writerow(["Baseline max pressure", self.baseline_max_pressure])
+            writer.writerow(["Baseline violations", session.baseline_violations])
+            writer.writerow([])
+            writer.writerow(
+                [
+                    "elapsed_s",
+                    "timestamp",
+                    "phase",
+                    "pressure_live",
+                    "pressure_stable",
+                    "force_n",
+                    "zone",
+                    "status",
+                    "baseline_ok",
+                ]
+            )
+            for point in session.points:
+                writer.writerow(
+                    [
+                        f"{point['elapsed_s']:.3f}",
+                        datetime.fromtimestamp(point["timestamp"]).isoformat(),
+                        point.get("phase", ""),
+                        point["pressure"],
+                        point["stable_pressure"],
+                        pressure_to_newtons(point["stable_pressure"]),
+                        point["zone"],
+                        status_label(point["zone"]),
+                        point.get("baseline_ok", ""),
+                    ]
+                )
 
     def reset_session(self) -> None:
         with self._lock:
@@ -129,14 +257,17 @@ class SerialBridge:
             "type": "reading",
             "pressure": live_pressure,
             "stable_pressure": stable_pressure,
+            "force_newtons": pressure_to_newtons(stable_pressure),
             "zone": zone,
             "label": status_label(zone),
             "timestamp": ts,
-            "threshold_low": THRESHOLD_LOW,
-            "threshold_high": THRESHOLD_HIGH,
+            "threshold_low": self.threshold_low,
+            "threshold_high": self.threshold_high,
             "stats": stats,
             "connected": self.serial_connected,
             "port": self.serial_port_name,
+            "unit_label": "pressure",
+            "body_part": self.current_body_part_info(),
         }
 
     async def register(self, websocket: WebSocket) -> None:
@@ -151,6 +282,7 @@ class SerialBridge:
             latest = self.latest_pressure
             zone = self.latest_zone
 
+        part_info = self.current_body_part_info()
         await websocket.send_json(
             {
                 "type": "init",
@@ -162,8 +294,12 @@ class SerialBridge:
                 "latest_pressure": latest,
                 "zone": zone,
                 "label": status_label(zone),
-                "threshold_low": THRESHOLD_LOW,
-                "threshold_high": THRESHOLD_HIGH,
+                "threshold_low": self.threshold_low,
+                "threshold_high": self.threshold_high,
+                "unit_label": "pressure",
+                "body_parts": all_body_parts_payload(),
+                "body_part": part_info,
+                "pressure_max": PRESSURE_MAX,
             }
         )
 
@@ -187,7 +323,9 @@ class SerialBridge:
         asyncio.run_coroutine_threadsafe(_send(), self._loop)
 
     def ingest_reading(self, live_pressure: int, stable_pressure: int) -> None:
-        zone = classify_pressure(stable_pressure)
+        zone = classify_pressure(
+            stable_pressure, self.threshold_low, self.threshold_high
+        )
         ts = time.time()
         with self._lock:
             self.stats.record(stable_pressure, zone)
@@ -198,6 +336,22 @@ class SerialBridge:
                 "zone": zone,
             }
             self.history.append(point)
+
+            if self.suture:
+                elapsed_s = self.suture.elapsed(ts)
+                suture_point = dict(point)
+                suture_point["elapsed_s"] = elapsed_s
+                baseline = in_baseline_phase(elapsed_s)
+                suture_point["phase"] = "baseline" if baseline else "active"
+                if baseline:
+                    ok = stable_pressure <= self.baseline_max_pressure
+                    suture_point["baseline_ok"] = ok
+                    if not ok:
+                        self.suture.baseline_violations += 1
+                else:
+                    self.suture.stats.record(stable_pressure, zone)
+                self.suture.points.append(suture_point)
+
         self._broadcast(
             self.build_payload(live_pressure, stable_pressure, zone, ts)
         )
@@ -222,7 +376,7 @@ class SerialBridge:
         if not match:
             return None
         live = int(match.group(1))
-        stable = int(match.group(2)) if match.group(2) else live
+        stable = int(match.group(2))
         return live, stable
 
     def serial_worker(self, port: str, baud: int) -> None:
@@ -298,9 +452,25 @@ app = FastAPI(title="Suture Pressure Dashboard", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 
+@app.get("/api/body-parts")
+async def list_body_parts() -> list[dict]:
+    return all_body_parts_payload()
+
+
 @app.get("/")
 async def index() -> FileResponse:
     return FileResponse(STATIC_DIR / "index.html")
+
+
+@app.get("/api/suture/download/{filename}")
+async def download_suture(filename: str) -> FileResponse:
+    safe_name = Path(filename).name
+    path = DATA_DIR / safe_name
+    if not path.exists():
+        from fastapi import HTTPException
+
+        raise HTTPException(status_code=404, detail="File not found")
+    return FileResponse(path, media_type="text/csv", filename=safe_name)
 
 
 @app.websocket("/ws")
@@ -312,6 +482,21 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
             if message == "reset":
                 bridge.reset_session()
                 await websocket.send_json({"type": "reset_ack"})
+            elif message == "start_suture":
+                info = bridge.start_suture()
+                await websocket.send_json({"type": "suture_started", **info})
+            elif message == "end_suture":
+                result = bridge.end_suture()
+                await websocket.send_json({"type": "suture_saved", **result})
+            elif message.startswith("set_body_part:"):
+                part_id = message.split(":", 1)[1]
+                try:
+                    info = bridge.set_body_part(part_id)
+                    await websocket.send_json({"type": "body_part_changed", **info})
+                except KeyError:
+                    await websocket.send_json(
+                        {"type": "error", "message": f"Unknown body part: {part_id}"}
+                    )
     except WebSocketDisconnect:
         await bridge.unregister(websocket)
 

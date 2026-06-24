@@ -89,6 +89,16 @@
 
     button:hover { filter: brightness(1.1); }
 
+    button.recording {
+      background: var(--high);
+      animation: pulse 1.5s ease-in-out infinite;
+    }
+
+    @keyframes pulse {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.85; }
+    }
+
     button.secondary {
       background: transparent;
       border: 1px solid var(--border);
@@ -166,10 +176,50 @@
       margin-top: 0.25rem;
     }
 
+    .force-estimate {
+      font-size: 1rem;
+      color: var(--text);
+      margin-top: 0.35rem;
+    }
+
     .thresholds {
       font-size: 0.85rem;
       color: var(--muted);
       line-height: 1.6;
+    }
+
+    .body-part-select {
+      display: flex;
+      flex-direction: column;
+      gap: 0.4rem;
+    }
+
+    .body-part-select select {
+      width: 100%;
+      background: rgba(0, 0, 0, 0.25);
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 8px;
+      padding: 0.5rem 0.65rem;
+      font-size: 0.85rem;
+    }
+
+    .body-part-notes {
+      font-size: 0.78rem;
+      color: var(--muted);
+      line-height: 1.45;
+    }
+
+    .force-estimate {
+      font-size: 1rem;
+      color: var(--text);
+      margin-top: 0.35rem;
+    }
+
+    .target-newtons {
+      font-size: 0.85rem;
+      color: var(--good);
+      margin-top: 0.35rem;
     }
 
     .stats-grid {
@@ -308,6 +358,23 @@
       height: 3px;
       border-radius: 2px;
     }
+
+    .save-toast {
+      margin-top: 0.75rem;
+      padding: 0.75rem 1rem;
+      border-radius: 8px;
+      background: rgba(34, 197, 94, 0.15);
+      border: 1px solid var(--good);
+      font-size: 0.85rem;
+      display: none;
+    }
+
+    .save-toast.visible { display: block; }
+
+    .save-toast a {
+      color: var(--good);
+      text-decoration: underline;
+    }
   </style>
 </head>
 <body>
@@ -321,7 +388,8 @@
         <span class="dot" id="connDot"></span>
         <span id="connText">Connecting…</span>
       </span>
-      <button id="resetBtn" type="button">Reset session</button>
+      <button id="sutureBtn" type="button">Start suture</button>
+      <button id="resetBtn" type="button" class="secondary">Reset session</button>
     </div>
   </header>
 
@@ -331,11 +399,22 @@
         <div class="status-label">Pull force</div>
         <div class="status-message" id="statusMessage">Waiting…</div>
         <div class="pressure-value" id="pressureValue">—</div>
-        <div class="pressure-unit">pressure units</div>
+        <div class="pressure-unit" id="pressureUnit">pressure units (0–375)</div>
+        <div class="force-estimate" id="forceEstimate">≈ — N</div>
+      </div>
+
+      <div class="body-part-select">
+        <div class="stat-label">Operating site</div>
+        <select id="bodyPartSelect" aria-label="Body part">
+          <option value="">Loading…</option>
+        </select>
+        <div class="target-newtons" id="targetNewtons">Target: — N</div>
+        <div class="body-part-notes" id="bodyPartNotes"></div>
       </div>
 
       <div class="thresholds">
-        Target range: <strong id="threshLow">100</strong> – <strong id="threshHigh">200</strong><br />
+        Target range: <strong id="threshLow">100</strong> – <strong id="threshHigh">200</strong>
+        <span id="threshNewtonHint"> (1.0–2.0 N)</span><br />
         Below <span id="threshLow2">100</span>: too little force<br />
         Above <span id="threshHigh2">200</span>: too much force
       </div>
@@ -407,9 +486,9 @@
             <button type="button" class="secondary" data-ymode="custom">Custom</button>
           </div>
           <div class="control-row" id="customYRow" hidden>
-            <input type="number" id="yMin" min="0" max="500" value="60" />
+            <input type="number" id="yMin" min="0" max="500" value="0" />
             <span class="control-value">to</span>
-            <input type="number" id="yMax" min="0" max="500" value="240" />
+            <input type="number" id="yMax" min="0" max="500" value="375" />
           </div>
         </div>
       </div>
@@ -418,10 +497,11 @@
         <canvas id="pressureChart"></canvas>
       </div>
       <div class="legend">
-        <span class="legend-item"><span class="legend-swatch" style="background: #818cf8"></span> Live pressure</span>
-        <span class="legend-item"><span class="legend-swatch" style="background: var(--low); opacity: 0.7"></span> Low threshold (100)</span>
-        <span class="legend-item"><span class="legend-swatch" style="background: var(--high); opacity: 0.7"></span> High threshold (200)</span>
+        <span class="legend-item"><span class="legend-swatch" style="background: #818cf8"></span> Pressure (A0)</span>
+        <span class="legend-item"><span class="legend-swatch" style="background: var(--low); opacity: 0.7"></span> Low threshold</span>
+        <span class="legend-item"><span class="legend-swatch" style="background: var(--high); opacity: 0.7"></span> High threshold</span>
       </div>
+      <div class="save-toast" id="saveToast"></div>
     </main>
   </div>
 
@@ -432,22 +512,40 @@
     let reconnectTimer;
     let thresholdLow = 100;
     let thresholdHigh = 200;
+    let sutureRecording = false;
+    let sutureSessionId = null;
+    let suturePoints = [];
+    let sutureStartTime = null;
+    let baselineTimer = null;
+
+    const Y_AXIS_MAX = 375;
+    const BASELINE_DURATION_S = 5;
+    let baselineYMax = 20;
+    let newtonsPerUnit = 0.01;
+    let currentBodyPart = null;
 
     const view = {
       chartHeight: 420,
       timeWindow: 15,
       yMode: "focus",
-      yMin: 60,
-      yMax: 240,
+      yMin: 0,
+      yMax: Y_AXIS_MAX,
     };
 
     const STORAGE_KEY = "suture-chart-view";
+    const BODY_PART_STORAGE_KEY = "suture-body-part";
 
     const els = {
       chartWrap: document.getElementById("chartWrap"),
       statusCard: document.getElementById("statusCard"),
       statusMessage: document.getElementById("statusMessage"),
       pressureValue: document.getElementById("pressureValue"),
+      pressureUnit: document.getElementById("pressureUnit"),
+      forceEstimate: document.getElementById("forceEstimate"),
+      bodyPartSelect: document.getElementById("bodyPartSelect"),
+      targetNewtons: document.getElementById("targetNewtons"),
+      bodyPartNotes: document.getElementById("bodyPartNotes"),
+      threshNewtonHint: document.getElementById("threshNewtonHint"),
       connDot: document.getElementById("connDot"),
       connText: document.getElementById("connText"),
       statAvg: document.getElementById("statAvg"),
@@ -469,6 +567,8 @@
       customYRow: document.getElementById("customYRow"),
       yMin: document.getElementById("yMin"),
       yMax: document.getElementById("yMax"),
+      sutureBtn: document.getElementById("sutureBtn"),
+      saveToast: document.getElementById("saveToast"),
     };
 
     function saveViewPrefs() {
@@ -498,16 +598,192 @@
       });
     }
 
+    function clearBaselineTimer() {
+      if (baselineTimer) {
+        clearTimeout(baselineTimer);
+        baselineTimer = null;
+      }
+    }
+
+    function sutureElapsedSeconds() {
+      if (!sutureStartTime) return 0;
+      return Math.max(0, Date.now() / 1000 - sutureStartTime);
+    }
+
+    function isInBaselinePhase() {
+      return sutureRecording && sutureElapsedSeconds() < BASELINE_DURATION_S;
+    }
+
+    function baselineSecondsRemaining() {
+      if (!isInBaselinePhase()) return 0;
+      return Math.ceil(BASELINE_DURATION_S - sutureElapsedSeconds());
+    }
+
+    function applyBaselineYAxis() {
+      if (!chart || !isInBaselinePhase()) return false;
+      chart.options.scales.y.min = 0;
+      chart.options.scales.y.max = baselineYMax;
+      return true;
+    }
+
+    function updateBaselineStatus(stable) {
+      const remaining = baselineSecondsRemaining();
+      if (stable > baselineYMax) {
+        setStatus(
+          "high",
+          `Too much force — hold at rest 0–20 (${remaining}s left)`,
+          stable
+        );
+      } else {
+        setStatus(
+          "good",
+          `Baseline — hold at rest 0–20 (${remaining}s left)`,
+          stable
+        );
+      }
+    }
+
+    function startBaselinePhase(startedAt) {
+      sutureStartTime = startedAt;
+      clearBaselineTimer();
+      applyChartView(true);
+      baselineTimer = setTimeout(() => {
+        applyChartView(true);
+      }, BASELINE_DURATION_S * 1000 + 50);
+    }
+
+    function endBaselinePhase() {
+      sutureStartTime = null;
+      clearBaselineTimer();
+    }
+
+    function clearChart() {
+      timeOrigin = null;
+      if (!chart) return;
+      chart.data.labels = [];
+      chart.data.datasets[0].data = [];
+      applyChartView(true);
+    }
+
+    function setSutureRecording(active, sessionId = null) {
+      sutureRecording = active;
+      sutureSessionId = sessionId;
+      const btn = els.sutureBtn;
+      if (active) {
+        btn.textContent = "End suture";
+        btn.classList.add("recording");
+        els.saveToast.classList.remove("visible");
+      } else {
+        btn.textContent = "Start suture";
+        btn.classList.remove("recording");
+        endBaselinePhase();
+      }
+    }
+
+    function downloadChartImage(sessionId) {
+      if (!chart) return;
+      const link = document.createElement("a");
+      link.download = `${sessionId || "suture"}_graph.png`;
+      link.href = chart.toBase64Image("image/png", 1);
+      link.click();
+    }
+
+    function showSaveToast(result) {
+      if (result.error) {
+        els.saveToast.innerHTML = `Could not save: ${result.error}`;
+        els.saveToast.classList.add("visible");
+        return;
+      }
+      const stats = result.stats || {};
+      els.saveToast.innerHTML = `
+        Datasheet saved: <strong>${result.filename}</strong>
+        (${result.point_count} readings, ${result.duration_seconds}s)
+        — avg ${stats.avg}, ${stats.pct_good}% in target zone.
+        <a href="${result.download_url}" download>Download CSV</a>
+      `;
+      els.saveToast.classList.add("visible");
+    }
+
+    function recordSuturePoint(timestamp, pressure, zone, stable) {
+      if (!sutureRecording) return;
+      if (suturePoints.length === 0) timeOrigin = timestamp;
+      const elapsed = Math.max(0, timestamp - timeOrigin);
+      suturePoints.push({
+        elapsed_s: elapsed,
+        timestamp,
+        pressure,
+        stable_pressure: stable,
+        zone,
+      });
+    }
+
     function formatTime(seconds) {
       const m = Math.floor(seconds / 60);
       const s = seconds % 60;
       return `${m}:${String(s).padStart(2, "0")}`;
     }
 
-    function setStatus(zone, label, pressure) {
+    function pressureToNewtons(pressure) {
+      if (pressure == null || Number.isNaN(pressure)) return null;
+      return Math.round(pressure * newtonsPerUnit * 100) / 100;
+    }
+
+    function applyBodyPart(part) {
+      if (!part) return;
+      currentBodyPart = part;
+      thresholdLow = part.threshold_low;
+      thresholdHigh = part.threshold_high;
+      baselineYMax = part.baseline_max_pressure;
+      newtonsPerUnit = 1 / part.pressure_units_per_newton;
+
+      els.threshLow.textContent = part.threshold_low;
+      els.threshHigh.textContent = part.threshold_high;
+      els.threshLow2.textContent = part.threshold_low;
+      els.threshHigh2.textContent = part.threshold_high;
+      els.targetNewtons.textContent =
+        `Target: ${part.n_min}–${part.n_max} N (optimal ~${part.n_optimal} N)`;
+      els.threshNewtonHint.textContent = ` (${part.n_min}–${part.n_max} N)`;
+      els.bodyPartNotes.textContent = part.notes;
+
+      if (els.bodyPartSelect.value !== part.id) {
+        els.bodyPartSelect.value = part.id;
+      }
+
+      updateChartThresholds(part.threshold_low, part.threshold_high);
+      applyChartView(true);
+    }
+
+    function populateBodyPartSelect(parts, selectedId) {
+      els.bodyPartSelect.innerHTML = "";
+      parts.forEach((p) => {
+        const opt = document.createElement("option");
+        opt.value = p.id;
+        opt.textContent = p.name;
+        els.bodyPartSelect.appendChild(opt);
+      });
+      if (selectedId) els.bodyPartSelect.value = selectedId;
+    }
+
+    function updateChartThresholds(tLow, tHigh) {
+      if (!chart) return;
+      const ann = chart.options.plugins.annotation.annotations;
+      ann.lowLine.yMin = tLow;
+      ann.lowLine.yMax = tLow;
+      ann.lowLine.label.content = `Low (${tLow})`;
+      ann.highLine.yMin = tHigh;
+      ann.highLine.yMax = tHigh;
+      ann.highLine.label.content = `High (${tHigh})`;
+      ann.goodBand.yMin = tLow;
+      ann.goodBand.yMax = tHigh;
+      chart.update("none");
+    }
+
+    function setStatus(zone, label, pressure, forceN) {
       els.statusCard.className = `status-card ${zone}`;
       els.statusMessage.textContent = label;
       els.pressureValue.textContent = pressure ?? "—";
+      const n = forceN ?? pressureToNewtons(pressure);
+      els.forceEstimate.textContent = n != null ? `≈ ${n} N` : "≈ — N";
     }
 
     function setConnection(connected, port, error) {
@@ -568,8 +844,8 @@
               grid: { color: "rgba(45, 58, 79, 0.6)" },
             },
             y: {
-              min: 60,
-              max: 240,
+              min: 0,
+              max: Y_AXIS_MAX,
               title: { display: true, text: "Pressure", color: "#8b9cb3" },
               ticks: { color: "#8b9cb3" },
               grid: { color: "rgba(45, 58, 79, 0.6)" },
@@ -651,12 +927,23 @@
         chart.options.scales.x.max = latest + 0.3;
       }
 
+      if (applyBaselineYAxis()) {
+        if (redraw) {
+          chart.resize();
+          chart.update("none");
+        }
+        return;
+      }
+
       if (view.yMode === "full") {
         chart.options.scales.y.min = 0;
-        chart.options.scales.y.max = 350;
+        chart.options.scales.y.max = Y_AXIS_MAX;
       } else if (view.yMode === "focus") {
-        chart.options.scales.y.min = Math.max(0, thresholdLow - 40);
-        chart.options.scales.y.max = thresholdHigh + 40;
+        chart.options.scales.y.min = 0;
+        chart.options.scales.y.max = Math.min(
+          Y_AXIS_MAX,
+          Math.max(thresholdHigh + 40, thresholdHigh * 1.25)
+        );
       } else if (view.yMode === "custom") {
         const min = Number(els.yMin.value);
         const max = Number(els.yMax.value);
@@ -671,7 +958,7 @@
           const maxVal = Math.max(...visible);
           const pad = Math.max(10, Math.round((maxVal - minVal) * 0.15));
           chart.options.scales.y.min = Math.max(0, minVal - pad);
-          chart.options.scales.y.max = maxVal + pad;
+          chart.options.scales.y.max = Math.min(Y_AXIS_MAX, maxVal + pad);
         }
       }
 
@@ -682,7 +969,7 @@
     }
 
     function trimOldPoints() {
-      if (!chart || !chart.data.labels.length) return;
+      if (!chart || !chart.data.labels.length || sutureRecording) return;
       const latest = chart.data.labels[chart.data.labels.length - 1];
       const cutoff = latest - view.timeWindow - 5;
       while (chart.data.labels.length && chart.data.labels[0] < cutoff) {
@@ -704,12 +991,27 @@
       history.forEach((point) => addPoint(point.timestamp, point.pressure));
     }
 
+    function sendBodyPart(partId) {
+      if (ws && ws.readyState === WebSocket.OPEN && partId) {
+        ws.send(`set_body_part:${partId}`);
+        localStorage.setItem(BODY_PART_STORAGE_KEY, partId);
+      }
+    }
+
     function handleMessage(msg) {
       if (msg.type === "init") {
-        els.threshLow.textContent = msg.threshold_low;
-        els.threshHigh.textContent = msg.threshold_high;
-        els.threshLow2.textContent = msg.threshold_low;
-        els.threshHigh2.textContent = msg.threshold_high;
+        if (msg.unit_label) {
+          els.pressureUnit.textContent = `${msg.unit_label} units (0–375)`;
+        }
+        const savedPart = localStorage.getItem(BODY_PART_STORAGE_KEY);
+        if (msg.body_parts) {
+          populateBodyPartSelect(msg.body_parts, savedPart || msg.body_part?.id);
+        }
+        if (savedPart && savedPart !== msg.body_part?.id) {
+          sendBodyPart(savedPart);
+        } else if (msg.body_part) {
+          applyBodyPart(msg.body_part);
+        }
         initChart(msg.threshold_low, msg.threshold_high);
         loadHistory(msg.history || []);
         updateStats(msg.stats);
@@ -718,12 +1020,32 @@
           setStatus(msg.zone, msg.label, msg.latest_pressure);
         }
       } else if (msg.type === "reading") {
-        addPoint(msg.timestamp, msg.pressure);
         const stable = msg.stable_pressure ?? msg.pressure;
-        setStatus(msg.zone, msg.label, stable);
+        addPoint(msg.timestamp, msg.pressure);
+        if (sutureRecording) {
+          recordSuturePoint(msg.timestamp, msg.pressure, msg.zone, stable);
+        }
+        if (isInBaselinePhase()) {
+          updateBaselineStatus(stable);
+        } else {
+          setStatus(msg.zone, msg.label, stable, msg.force_newtons);
+        }
         updateStats(msg.stats);
+      } else if (msg.type === "body_part_changed") {
+        applyBodyPart(msg);
+        localStorage.setItem(BODY_PART_STORAGE_KEY, msg.id);
       } else if (msg.type === "connection") {
         setConnection(msg.connected, msg.port, msg.error);
+      } else if (msg.type === "suture_started") {
+        suturePoints = [];
+        clearChart();
+        setSutureRecording(true, msg.session_id);
+        startBaselinePhase(msg.started_at);
+        updateBaselineStatus(0);
+      } else if (msg.type === "suture_saved") {
+        setSutureRecording(false);
+        showSaveToast(msg);
+        if (msg.session_id) downloadChartImage(msg.session_id);
       } else if (msg.type === "reset_ack") {
         timeOrigin = null;
         chart.data.labels = [];
@@ -793,6 +1115,19 @@
     document.getElementById("resetBtn").addEventListener("click", () => {
       if (ws && ws.readyState === WebSocket.OPEN) {
         ws.send("reset");
+      }
+    });
+
+    els.bodyPartSelect.addEventListener("change", () => {
+      sendBodyPart(els.bodyPartSelect.value);
+    });
+
+    els.sutureBtn.addEventListener("click", () => {
+      if (!ws || ws.readyState !== WebSocket.OPEN) return;
+      if (sutureRecording) {
+        ws.send("end_suture");
+      } else {
+        ws.send("start_suture");
       }
     });
 

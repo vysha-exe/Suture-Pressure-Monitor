@@ -1,0 +1,20 @@
+Suture session datasheet
+Session ID,suture_20260623_220255
+Started,2026-06-23T22:02:55.982546
+Readings,7
+Duration (s),14
+Average pressure,293
+Min pressure,276
+Max pressure,309
+% too low,0.0
+% good,0.0
+% too high,100.0
+
+elapsed_s,timestamp,pressure_live,pressure_stable,a0_raw,a1_raw,zone,status,force_g
+0.934,2026-06-23T22:02:56.916437,287,287,,,high,Too High,
+1.339,2026-06-23T22:02:57.321884,308,308,,,high,Too High,
+2.052,2026-06-23T22:02:58.034456,284,284,,,high,Too High,
+3.772,2026-06-23T22:02:59.754911,309,309,,,high,Too High,
+6.910,2026-06-23T22:03:02.892404,293,293,,,high,Too High,
+8.331,2026-06-23T22:03:04.313461,276,276,,,high,Too High,
+10.760,2026-06-23T22:03:06.742385,292,292,,,high,Too High,

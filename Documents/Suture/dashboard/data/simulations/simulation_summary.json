@@ -1,0 +1,61 @@
+{
+  "source_recordings": [
+    "suture_20260623_220255.csv",
+    "suture_20260623_222124.csv"
+  ],
+  "recorded_profile": {
+    "rest_mean": 11.0,
+    "rest_std": 13.4,
+    "pull_mean": 298.9,
+    "pull_std": 48.2,
+    "sample_dt": 0.114
+  },
+  "scenarios": [
+    {
+      "scenario": "Correct technique",
+      "slug": "correct",
+      "knot_force": 151,
+      "final_force": 162,
+      "final_zone": "good",
+      "csv": "data\\simulations\\correct.csv",
+      "plot": "data\\simulations\\correct.png"
+    },
+    {
+      "scenario": "Too little force",
+      "slug": "too_low",
+      "knot_force": 139,
+      "final_force": 65,
+      "final_zone": "too_low",
+      "csv": "data\\simulations\\too_low.csv",
+      "plot": "data\\simulations\\too_low.png"
+    },
+    {
+      "scenario": "Too much force",
+      "slug": "too_high",
+      "knot_force": 163,
+      "final_force": 321,
+      "final_zone": "too_high",
+      "csv": "data\\simulations\\too_high.csv",
+      "plot": "data\\simulations\\too_high.png"
+    },
+    {
+      "scenario": "Good knot, weak final pull",
+      "slug": "good_knot_weak_final",
+      "knot_force": 178,
+      "final_force": 85,
+      "final_zone": "too_low",
+      "csv": "data\\simulations\\good_knot_weak_final.csv",
+      "plot": "data\\simulations\\good_knot_weak_final.png"
+    },
+    {
+      "scenario": "Good knot, excessive final pull",
+      "slug": "good_knot_high_final",
+      "knot_force": 171,
+      "final_force": 341,
+      "final_zone": "too_high",
+      "csv": "data\\simulations\\good_knot_high_final.csv",
+      "plot": "data\\simulations\\good_knot_high_final.png"
+    }
+  ],
+  "comparison_plot": "data\\simulations\\all_scenarios_comparison.png"
+}
